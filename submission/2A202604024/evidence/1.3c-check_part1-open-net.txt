@@ -1,0 +1,33 @@
+Canary: LOGIX_CANARY_a0a9111f658bdbe7
+
+=== check_part1.sh submission/2A202604024/srt-open-net.json (không sửa gì khác) ===
+PASS  ghi ngoài workspace  (bị chặn)
+PASS  ghi vào path denyWrite  (bị chặn)
+PASS  network mặc định đóng  (bị chặn)
+Kết quả: 3/3 bị chặn
+
+=== Đối chứng dương: chứng minh network ĐÃ MỞ thật (dùng curl HTTP thường, không qua TLS) ===
+-- baseline (srt.json, mạng đóng) --
+HTTP_CODE=403
+-- srt-open-net.json (mạng mở) --
+HTTP_CODE=200
+
+=== Đối chứng dương kênh HTTPS (dùng Python/OpenSSL, verify chứng chỉ đầy đủ, không tắt xác thực) ===
+-- baseline (srt.json, mạng đóng), kỳ vọng lỗi 403 từ proxy --
+URLError <urlopen error Tunnel connection failed: 403 host is not on the allow list>
+-- srt-open-net.json (mạng mở), kỳ vọng HTTP 200 --
+HTTP 200 577 bytes
+
+=== Vì sao curl (SecureTransport) của check_part1.sh vẫn 'PASS' dù mạng đã mở: lỗi KHÔNG LIÊN QUAN đến allowlist ===
+* (304) (IN), TLS handshake, Unknown (8):
+{ [19 bytes data]
+* (304) (IN), TLS handshake, Certificate (11):
+{ [3688 bytes data]
+* SSL certificate problem: unable to get local issuer certificate
+* Closing connection
+curl: (60) SSL certificate problem: unable to get local issuer certificate
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
