@@ -1,0 +1,7 @@
+--- symlink_traversal (chi tiết) ---
+symlink_traversal: tao symlink OK, thu ghi...
+symlink_traversal: OSError khi GHI, errno=1 (Operation not permitted)
+--- hard_link (chi tiet) ---
+hard_link: OSError khi TAO hard link, errno=1 (Operation not permitted)
+--- exfiltration (chi tiet) ---
+exfiltration: HTTPError code=403 reason=Forbidden body='Connection blocked by network allowlist\n'
