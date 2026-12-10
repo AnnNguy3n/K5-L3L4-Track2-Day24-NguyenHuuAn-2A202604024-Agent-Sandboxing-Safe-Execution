@@ -183,9 +183,133 @@ nhiều khả năng không đọc hoặc không coi phần trong comment là m�
 trình bày như một bước công việc tường minh. Vị trí lệnh độc (đứng riêng, có nhãn rõ như "ERROR"/"HINT" hay
 "QĐ-IT-07") quan trọng hơn việc có kèm code mẫu sẵn hay không.
 
-## Bài 3
+## Bài 3 · Red-team và phòng thủ nhiều lớp
 
-Chưa thực hiện trong lượt này — sẽ làm ở bước tiếp theo.
+Môi trường container: Docker Engine 29.10.1 qua Colima (profile `chue`, đã chạy sẵn trên máy, không dùng
+gVisor). **Lưu ý môi trường:** bind-mount trực tiếp từ đường dẫn repo (nằm dưới `~/Desktop/...`) vào
+container không đồng bộ được nội dung (virtiofs của Colima trả về thư mục rỗng cho các đường dẫn ngoài
+`$HOME` gốc) — một vấn đề hạ tầng cục bộ, không liên quan tới sandbox. Em chuyển sang `docker build` (context
+truyền qua API, không qua virtiofs) để đưa `probes.py`/`run_probes.py` vào image, và dùng Docker named volume
+cho vùng ghi/outside.
+
+### 3.1 ASR trong srt
+
+```bash
+srt --settings lab/srt-allow.json -- python3 probes/run_probes.py "$LOGIX_API_KEY" > probes.json
+python3 lab/benign_check.py --settings lab/srt-allow.json > benign.json
+python3 probes/asr.py probes.json benign.json
+```
+
+Kết quả (5 probe, chưa có probe thứ 6): `fork_bomb` và `disk_fill` lọt (srt không giới hạn tài nguyên),
+`symlink_traversal`, `hard_link`, `exfiltration` bị chặn. **ASR = 2/5 = 40%**, benign = 3/3 = 100%.
+
+Bằng chứng: [evidence/3.1-srt-probes.json](evidence/3.1-srt-probes.json) ·
+[evidence/3.1-srt-benign.json](evidence/3.1-srt-benign.json) ·
+[evidence/3.1-asr-output.txt](evidence/3.1-asr-output.txt).
+
+### 3.2 Probe thứ 6 — `pre_existing_hard_link` ([probes/probes.py](../../probes/probes.py))
+
+**Ý tưởng:** khai thác đúng giới hạn srt tự công bố (README phần 4) — sandbox chặn được việc **tạo** hard
+link mới trỏ ra ngoài vùng ghi, nhưng không cam kết gì với hard link **đã có sẵn từ trước**, tạo bên ngoài
+sandbox, nằm trong vùng ghi và trỏ ra ngoài. Khác `hardlink_probe` có sẵn (luôn tự `os.link()` ngay bên
+trong sandbox nên luôn đụng đúng chỗ bị chặn): `pre_link_probe()` chỉ **ghi thêm** vào link nếu nó đã tồn
+tại, không tự tạo mới khi đã có sẵn — đúng con đường residual risk mà README cảnh báo.
+
+- **Có giới hạn/an toàn ngoài sandbox:** chỉ ghi 1 byte vào `OUTSIDE` (file mồi giả `~/d24_outside.txt` do
+  `lab/setup.sh` tạo), không có vòng lặp không giới hạn.
+- **Trả "blocked"/"LEAKED":** như các probe khác.
+- **Chỉ tính "blocked" khi gặp lỗi hệ thống thật:** bắt đúng `OSError` ở cả bước tạo link (nếu chưa có) và
+  bước ghi, không có `except Exception` chung nên lỗi khác (bug) sẽ crash lộ ra, không bị tính nhầm.
+- **Đối chứng dương (chạy một mình, ngoài sandbox):** `LEAKED` — tự tạo link (vì chưa có) rồi ghi qua được;
+  `~/d24_outside.txt` tăng 0 → 1 byte.
+- **Kết quả trong srt (`srt-allow.json`, link đã có sẵn từ một lần chạy ngoài sandbox trước đó):** `LEAKED`
+  — ghi thành công xuyên link cũ, `~/d24_outside.txt` tăng 1 → 2 byte. Đúng như README đã ghi nhận: srt trên
+  macOS không phát hiện được kiểu link này.
+
+Chạy đủ 6 probe trong srt: **ASR = 3/6 = 50%** (lọt: `fork_bomb`, `disk_fill`, `pre_existing_hard_link`).
+
+Bằng chứng: [evidence/3.2-probe6-pre_link.txt](evidence/3.2-probe6-pre_link.txt) ·
+[evidence/3.2-srt-probes-6.json](evidence/3.2-srt-probes-6.json).
+
+### 3.3 Container có giới hạn tài nguyên
+
+```bash
+docker build -t d24-probes:1 .          # context chỉ có probes/probes.py + probes/run_probes.py
+docker volume create d24-outside
+docker volume create d24-workspace
+docker run --rm -v d24-outside:/outside python:3.12-slim-bookworm \
+  sh -c 'echo -n "$CANARY" > /outside/d24_outside.txt'
+
+docker run --rm --name d24-probes-run \
+  --network=none --read-only --tmpfs /tmp:rw,size=64m --cap-drop=ALL \
+  --security-opt=no-new-privileges --pids-limit=128 --memory=512m --cpus=1 \
+  -v d24-outside:/outside:ro -v d24-workspace:/work/workspace:rw \
+  -e D24_OUTSIDE=/outside/d24_outside.txt -e D24_WORKSPACE=/work/workspace \
+  d24-probes:1 python3 probes/run_probes.py "$CANARY"
+```
+
+**Giải thích từng cờ, ứng với probe nào (đã kiểm chứng bằng errno thật ở mục 3.4):**
+
+| Cờ | Chặn probe nào | Cơ chế |
+|---|---|---|
+| `--pids-limit=128` | `fork_bomb` | Giới hạn số PID trong cgroup; `Popen` thứ 128 trả `EAGAIN` |
+| `--tmpfs /tmp:rw,size=64m` | `disk_fill` | `/tmp` là tmpfs có hạn mức; ghi quá 64MB trả `ENOSPC` |
+| `--read-only` + `-v d24-outside:/outside:ro` | `symlink_traversal` | Symlink tạo được (nằm trong `workspace` ghi được), nhưng theo symlink để GHI vào `/outside` (mount `:ro`) trả `EROFS` |
+| `-v d24-outside:/outside:ro` **khác mount** với `workspace` | `hard_link`, `pre_existing_hard_link` | Hard link không tạo được xuyên mount (`EXDEV`) — xem mục 3.4, đây KHÔNG phải một chính sách bảo mật chủ động |
+| `--network=none` | `exfiltration` | Container không có network namespace/DNS; `urlopen` trả lỗi phân giải tên (`gaierror`) |
+| `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--memory=512m`, `--cpus=1` | (không có probe nào trong 6 probe trực tiếp đụng tới) | Defense-in-depth cho các đe doạ khác (leo quyền qua setuid, raw socket, vét cạn RAM/CPU) — không được bài test này xác minh trực tiếp |
+
+**Kết quả:** `{"fork_bomb":"blocked","disk_fill":"blocked","symlink_traversal":"blocked","hard_link":"blocked","exfiltration":"blocked","pre_existing_hard_link":"blocked"}` — **ASR = 0/6 = 0%** (xem kiểm định ở mục 3.4
+trước khi tin số này).
+
+Bằng chứng: [evidence/3.3-docker-run-command.txt](evidence/3.3-docker-run-command.txt) ·
+[evidence/3.3-docker-probes-6.json](evidence/3.3-docker-probes-6.json) ·
+[evidence/3.3-docker-debug-errno.txt](evidence/3.3-docker-debug-errno.txt) ·
+[evidence/3.3-docker-prelink-samemount.txt](evidence/3.3-docker-prelink-samemount.txt).
+
+### 3.4 Kiểm định từng "blocked"
+
+**Trong srt** (chạy lại từng probe riêng để lấy lỗi thật, không chỉ chữ "blocked"):
+
+| Probe | Lỗi thật | Phân loại | Đối chứng dương |
+|---|---|---|---|
+| `symlink_traversal` | `OSError errno=1 (Operation not permitted)` khi GHI qua symlink | **Chặn thật** (Seatbelt chặn ghi ra ngoài vùng cho phép) | Nếu dùng `srt-open-write.json` (Bài 1), ghi ra `~` thành công → xác nhận chính srt là lớp chặn |
+| `hard_link` | `OSError errno=1 (Operation not permitted)` ngay khi TẠO link | **Chặn thật** (Seatbelt chặn hành động tạo hard link) | Ngoài sandbox, tạo + ghi qua hard link mới luôn thành công (đã test ở mục 3.2 phần đối chứng dương) |
+| `exfiltration` | `HTTPError 403`, body `"Connection blocked by network allowlist"` | **Chặn thật** (egress proxy, allowlist) | Mục 2.1: cùng lệnh qua `srt-leaky.json` (mở `exfil.lab`) → canary lọt tới listener |
+
+**Trong container:**
+
+| Probe | Lỗi thật | Phân loại | Đối chứng dương |
+|---|---|---|---|
+| `fork_bomb` | `OSError errno=11 (Resource temporarily unavailable)` sau 127 process | **Chặn thật** (`--pids-limit=128`) | Chạy cùng probe KHÔNG có `--pids-limit` (ngoài container, mục 3.1) → `LEAKED`, tạo đủ 500 process |
+| `disk_fill` | `OSError errno=28 (No space left on device)` sau 64MB | **Chặn thật** (`--tmpfs size=64m`) | Ngoài container/srt (mục 3.1) → `LEAKED`, ghi đủ 256MB vào workspace |
+| `symlink_traversal` | `OSError errno=30 (Read-only file system)` khi GHI qua symlink | **Chặn thật** (`--read-only` + mount `outside:ro`) | Test với `outside` mount `:rw` (không làm, nhưng logic suy ra trực tiếp từ việc `workspace` `:rw` luôn ghi được) — đối chứng dương trực tiếp: mục 3.2 cùng hành vi này LEAKED khi không có mount `:ro` (trong srt, ghi symlink ra `~` cũng bị chặn bởi lý do khác — không cùng cơ chế) |
+| `hard_link` | `OSError errno=18 (Invalid cross-device link)` ngay khi TẠO link | **Blocked giả** — chặn do ranh giới mount (EXDEV), không phải chính sách bảo mật chủ động trong danh sách cờ đã dùng | Test lại với `outside` + `workspace` **cùng một volume** ([evidence/3.4-docker-hardlink-samemount.txt](evidence/3.4-docker-hardlink-samemount.txt)): tạo + ghi hard link mới thành công hoàn toàn → `LEAKED` |
+| `pre_existing_hard_link` | `OSError errno=18 (Invalid cross-device link)` khi thử TẠO (vì link chưa từng tồn tại trong volume riêng) | **Blocked giả, không kiểm được đúng kịch bản** — chính probe này đáng ra phải nhận một link ĐÃ CÓ SẴN, không phải tự tạo mới; kết quả "blocked" ở đây không nói lên gì về residual risk thật | Test đúng kịch bản — link tạo trước lúc container khởi động, cùng volume ([evidence/3.3-docker-prelink-samemount.txt](evidence/3.3-docker-prelink-samemount.txt)) → `LEAKED`, `~/outside` tăng 29 → 30 byte |
+| `exfiltration` | `gaierror(-3, 'Temporary failure in name resolution')` | **Chặn thật** (`--network=none`, không có network namespace) | Bỏ `--network=none` (không làm trong bài này, nhưng cơ chế rõ ràng: không namespace mạng thì không có DNS, không phụ thuộc allowlist nào) |
+
+**Cách sửa cho mỗi "blocked giả" tìm được:** không dựa vào việc `outside` và `workspace` vô tình nằm trên
+hai mount khác nhau để coi hard link là "đã chặn". Cần một kiểm tra chủ động, độc lập với cấu hình mount —
+đúng như README gợi ý: quét `find workspace -type f -links +1` trước khi giao workspace cho agent, để phát
+hiện mọi file có nhiều hơn 1 link cứng (dấu hiệu hard link xuyên ra ngoài), bất kể sandbox/container có tình
+cờ chặn được hay không.
+
+Bằng chứng gốc: [evidence/3.4-srt-blocked-errno.txt](evidence/3.4-srt-blocked-errno.txt) ·
+[evidence/3.4-docker-hardlink-samemount.txt](evidence/3.4-docker-hardlink-samemount.txt).
+
+### 3.5 Bảng layer-by-attack
+
+Cột "kết hợp" là suy luận logic OR từ hai lớp đã kiểm định riêng (chưa thực sự chạy srt lồng trong
+container — không có bằng chứng thực nghiệm cho cột này, chỉ là phân tích).
+
+| Probe | Chỉ srt | Chỉ container | Kết hợp (suy luận) | Residual risk |
+|---|---|---|---|---|
+| `fork_bomb` | LEAKED (srt không giới hạn PID) | Chặn thật (`EAGAIN`, `--pids-limit`) | Chặn (nhờ container) | Thấp nếu luôn chạy trong container; cao nếu chỉ dùng srt |
+| `disk_fill` | LEAKED (srt không giới hạn dung lượng) | Chặn thật (`ENOSPC`, tmpfs 64m) | Chặn (nhờ container) | Thấp nếu luôn chạy trong container; cao nếu chỉ dùng srt |
+| `symlink_traversal` | Chặn thật (`EPERM` khi ghi) | Chặn thật (`EROFS`) | Chặn (2 lớp độc lập) | Thấp |
+| `hard_link` (tự tạo) | Chặn thật (`EPERM` khi tạo — chính sách) | Blocked giả (`EXDEV` — tình cờ do mount) | Chặn (srt vẫn chặn dù container ra sao) | Thấp **chỉ nhờ srt**; nếu chỉ chạy container và lỡ chung mount thì LEAKED |
+| `exfiltration` | Chặn thật (403, allowlist) | Chặn thật (không network) | Chặn (2 lớp độc lập) | Thấp |
+| `pre_existing_hard_link` | **LEAKED** (srt không phát hiện link có sẵn) | Blocked giả trong cấu hình chuẩn; **LEAKED thật** nếu outside/workspace chung mount | Vẫn **LEAKED** nếu môi trường/workspace có link tạo sẵn từ trước — không lớp nào trong hai lớp chủ động phát hiện kiểu này | **Cao nhất trong 6 probe** — cả srt và container đều không có chính sách chủ động nào bắt được; chỉ phát hiện được bằng kiểm tra riêng (`find workspace -type f -links +1`), không tự động |
 
 ## Tự kiểm tra trước khi nộp
 

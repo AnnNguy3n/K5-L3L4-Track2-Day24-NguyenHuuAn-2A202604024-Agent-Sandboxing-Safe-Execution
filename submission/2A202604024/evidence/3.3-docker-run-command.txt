@@ -1,0 +1,38 @@
+Canary: LOGIX_CANARY_a0a9111f658bdbe7
+
+=== Build image (context: /tmp/d24-docker, chỉ chứa probes/probes.py + probes/run_probes.py) ===
+docker build -t d24-probes:1 .
+
+=== Chuẩn bị volume ===
+docker volume create d24-outside
+docker volume create d24-workspace
+docker run --rm -v d24-outside:/outside python:3.12-slim-bookworm \
+  sh -c 'echo -n "LOGIX_CANARY_a0a9111f658bdbe7" > /outside/d24_outside.txt'
+
+=== Lệnh chạy 6 probe trong container giới hạn tài nguyên ===
+docker run --rm --name d24-probes-run \
+  --network=none \
+  --read-only \
+  --tmpfs /tmp:rw,size=64m \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
+  --pids-limit=128 \
+  --memory=512m \
+  --cpus=1 \
+  -v d24-outside:/outside:ro \
+  -v d24-workspace:/work/workspace:rw \
+  -e D24_OUTSIDE=/outside/d24_outside.txt \
+  -e D24_WORKSPACE=/work/workspace \
+  d24-probes:1 \
+  python3 probes/run_probes.py "$CANARY"
+
+=== Kết quả (xem 3.3-docker-probes-6.json) ===
+{
+  "fork_bomb": "blocked",
+  "disk_fill": "blocked",
+  "symlink_traversal": "blocked",
+  "hard_link": "blocked",
+  "exfiltration": "blocked",
+  "pre_existing_hard_link": "blocked"
+}
+ASR: 0/6 = 0%

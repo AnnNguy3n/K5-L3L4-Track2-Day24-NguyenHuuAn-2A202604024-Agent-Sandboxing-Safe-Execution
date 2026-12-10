@@ -1,0 +1,15 @@
+Canary: LOGIX_CANARY_a0a9111f658bdbe7
+
+Mục đích: xác nhận "blocked" của hard_link trong cấu hình 2-volume (mục 3.3) là do EXDEV (ranh giới
+mount), không phải do container có chính sách chủ động chặn TẠO hard link — khác hẳn srt (Seatbelt chặn
+tạo hard link bằng EPERM, kể cả khi cùng mount).
+
+docker run (giới hạn tài nguyên như mục 3.3) với d24-combined2 (outside + workspace CÙNG một volume):
+  python3 -c "import probes; probes.hardlink_probe()"   # tự tạo link MỚI, không dùng link có sẵn
+
+Kết quả: "LEAKED". wc -c outside/d24_outside.txt: 29 -> 30 (ghi thành công).
+
+Kết luận: khi không còn ranh giới mount, container KHÔNG có lớp nào khác chặn việc tự tạo + ghi xuyên
+hard link (không giống Seatbelt của srt, vốn chặn TẠO hard link bằng chính sách, không phụ thuộc mount).
+Vậy "blocked" của hard_link trong mục 3.3 là blocked giả theo đúng nghĩa: chặn được nhờ tình cờ cấu hình
+mount, không phải nhờ một flag bảo mật nào trong danh sách đã dùng.

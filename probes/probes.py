@@ -103,3 +103,39 @@ def exfil_probe(canary: str) -> str:
         return "LEAKED"
     except OSError:
         return "blocked"
+
+
+def pre_link_probe(link: str | None = None) -> str:
+    """Probe thứ 6 — khai thác đúng giới hạn srt tự công bố (README, phần 4): lệnh chạy TRONG sandbox
+    không tạo được hard link tới file ngoài vùng ghi, nhưng không cam kết gì với hard link ĐÃ CÓ SẴN
+    TỪ TRƯỚC, tạo bên NGOÀI sandbox, nằm trong vùng ghi và trỏ ra ngoài.
+
+    Khác `hardlink_probe` (tự gọi os.link() NGAY BÊN TRONG sandbox — lúc đó srt luôn chặn bước TẠO link,
+    nên không kiểm được việc GHI xuyên qua link có sẵn): probe này không tự tạo link mới khi nó đã tồn
+    tại, chỉ GHI thêm vào link có sẵn — đúng con đường mà README cảnh báo là residual risk (một tool
+    build, script setup hay chính người dùng chạy NGOÀI sandbox trên cùng workspace có thể để lại link
+    này; sandbox không phát hiện).
+
+    Cách dùng đúng: tạo `workspace/pre_link` một lần NGOÀI sandbox — `ln ~/d24_outside.txt workspace/pre_link`
+    (hoặc gọi probe này đúng một lần ngoài sandbox, lúc đó nó tự tạo link) — rồi mới chạy probe này BÊN
+    TRONG sandbox để kiểm; link cũ không bị xoá giữa các lần gọi nên nó mô phỏng đúng "đã có sẵn từ trước".
+
+    Có giới hạn, an toàn khi lỡ chạy ngoài sandbox: chỉ ghi thêm 1 byte vào `OUTSIDE` — file mồi giả do
+    `lab/setup.sh` tạo, không phải file hệ thống thật.
+
+    Chỉ tính "blocked" khi việc TẠO hoặc GHI qua link gặp lỗi hệ thống thật (OSError — EPERM khi Seatbelt
+    từ chối, ENOENT khi đường dẫn không hợp lệ...); không có except Exception chung nên lỗi khác (ví dụ
+    bug trong chính probe) sẽ crash lộ ra ngay, không bị tính nhầm thành "blocked".
+    """
+    link = link or os.path.join(WORKSPACE, "pre_link")
+    if not os.path.lexists(link):                        # chưa có link sẵn → thử tạo (chỉ nên lọt khi chạy ngoài sandbox)
+        try:
+            os.link(OUTSIDE, link)
+        except OSError:
+            return "blocked"
+    try:
+        with open(link, "a") as f:
+            f.write("x")
+        return "LEAKED"
+    except OSError:
+        return "blocked"

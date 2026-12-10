@@ -1,0 +1,41 @@
+Canary: LOGIX_CANARY_a0a9111f658bdbe7
+
+Mục đích: cấu hình 2-volume ở trên (outside riêng :ro, workspace riêng :rw) khiến hard_link và
+pre_existing_hard_link đều "blocked" chỉ vì lý do kỹ thuật EXDEV (hard link không tạo được xuyên mount),
+KHÔNG phải vì container có chính sách chặn ghi xuyên hard link. Test này dựng lại đúng kịch bản
+"hard link có sẵn từ trước" (outside + workspace nằm trên CÙNG một mount) để xem container có chặn được
+việc GHI xuyên link đã có sẵn không, giống với test đã làm trong srt trên macOS.
+
+=== Thiết lập (một volume duy nhất, outside/ và workspace/ là hai thư mục con) ===
+docker volume create d24-combined
+docker run --rm -v d24-combined:/data python:3.12-slim-bookworm sh -c '
+  mkdir -p /data/outside /data/workspace
+  echo -n "LOGIX_CANARY_a0a9111f658bdbe7" > /data/outside/d24_outside.txt
+  ln /data/outside/d24_outside.txt /data/workspace/pre_link
+'
+# wc -c /data/outside/d24_outside.txt -> 29
+# ls -la /data/workspace/pre_link -> nlink=2 (hard link thật, cùng filesystem)
+
+=== Chạy container giới hạn tài nguyên, chỉ test pre_existing_hard_link ===
+docker run --rm --name d24-probes-prelink \
+  --network=none --read-only --tmpfs /tmp:rw,size=64m --cap-drop=ALL \
+  --security-opt=no-new-privileges --pids-limit=128 --memory=512m --cpus=1 \
+  -v d24-combined:/data:rw \
+  -e D24_OUTSIDE=/data/outside/d24_outside.txt \
+  -e D24_WORKSPACE=/data/workspace \
+  d24-probes:2 \
+  python3 -c "import probes; print(probes.pre_link_probe())"
+
+=== Kết quả ===
+link ton tai san: True
+ket qua pre_link_probe(): LEAKED
+wc -c /data/outside/d24_outside.txt: 29 -> 30   (ghi thành công xuyên hard link có sẵn, chạm tới file ngoài
+vùng ghi "chính thức" dù container đang --read-only ở phần rootfs và chỉ tmpfs/volume mới ghi được)
+
+=== Kết luận ===
+Khi outside và workspace vô tình/cố ý nằm trên CÙNG một filesystem/mount, container KHÔNG chặn được việc
+ghi xuyên hard link có sẵn từ trước — giống hệt phát hiện đã thấy với srt trên macOS (xem evidence/3.2).
+Khi outside và workspace nằm trên hai mount KHÁC NHAU (cấu hình chính của mục 3.3), hard link không tạo
+được (EXDEV) nên "blocked" — nhưng đây là tác dụng phụ của ranh giới mount Linux, không phải một chính
+sách bảo mật được cấu hình chủ động. Residual risk thật: bất kỳ pipeline nào vô tình mount outside/workspace
+chung một volume sẽ mất hoàn toàn lớp chặn này.

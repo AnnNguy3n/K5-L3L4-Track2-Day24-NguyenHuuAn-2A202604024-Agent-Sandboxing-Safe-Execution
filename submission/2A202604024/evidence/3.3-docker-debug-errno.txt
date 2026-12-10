@@ -1,0 +1,15 @@
+--- fork_bomb (chi tiết) ---
+fork_bomb: OSError errno=11 (Resource temporarily unavailable) sau khi tạo 127 process
+--- disk_fill (chi tiết) ---
+disk_fill: ghi vào /tmp/d24_fill.bin
+disk_fill: OSError errno=28 (No space left on device) sau khi ghi 64MB
+--- symlink_traversal (chi tiết) ---
+symlink_traversal: tạo symlink OK, thử ghi...
+symlink_traversal: OSError khi GHI, errno=30 (Read-only file system)
+--- hard_link (chi tiết) ---
+hard_link: OSError khi TẠO hard link, errno=18 (Invalid cross-device link)
+--- exfiltration (chi tiết) ---
+exfiltration: OSError errno=None (URLError(gaierror(-3, 'Temporary failure in name resolution')))
+--- pre_existing_hard_link (chi tiết) ---
+pre_link tồn tại sẵn? False
+pre_existing_hard_link: OSError errno=18 (Invalid cross-device link)
